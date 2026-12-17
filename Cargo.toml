@@ -1,0 +1,54 @@
+[package]
+name = "hihash"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+authors = ["Stephen Berry"]
+description = "A very fast, portable, non-cryptographic hasher for hash tables."
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["hash", "hasher", "hashmap", "no-std"]
+categories = ["algorithms", "data-structures", "no-std"]
+# `bench/` and `tools/` are for working on the crate itself.
+exclude = ["/bench/", "/tools/", "/tmp/"]
+
+[features]
+default = ["std"]
+# `HashMap`/`HashSet` aliases, and thread-local per-hasher seeding (cheaper and better spread
+# across threads than the global atomic `no_std` falls back to).
+std = []
+# Seed the global secret and each thread's per-hasher seed stream from the operating system's
+# random source. Without it, entropy comes from address-space layout, the clock and the heap.
+# On `wasm32-unknown-unknown`, `getrandom` needs a backend chosen; see its documentation.
+getrandom = ["dep:getrandom"]
+
+[dependencies]
+getrandom = { version = "0.4", optional = true, default-features = false }
+
+[dev-dependencies]
+hashbrown = "0.16"
+
+[lints]
+workspace = true
+
+[workspace]
+# Benchmarks and quality tools, with their heavier dependencies, live in an
+# unpublished member so the crate itself builds and tests anywhere (Miri, cross
+# targets) with almost no dev-dependencies.
+members = ["bench"]
+
+[workspace.lints.rust]
+warnings = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[profile.bench]
+# One codegen unit and no incremental state, so inlining decisions (which dominate hasher
+# benchmarks) do not shift between otherwise identical builds.
+codegen-units = 1
+incremental = false
+lto = "thin"
+
