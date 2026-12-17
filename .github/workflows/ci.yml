@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, ${{ matrix.rust }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        rust: [stable]
+        include:
+          # MSRV, kept in step with `rust-version` in Cargo.toml.
+          - os: ubuntu-latest
+            rust: "1.96"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - run: cargo test -p hihash --no-default-features
+      - run: cargo test -p hihash --features getrandom
+      # Release builds widen the byte-string collision sweep.
+      - run: cargo test -p hihash --release --test quality
+
+  differential:
+    name: Differential (2^32 trials)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p hihash --release --lib -- --ignored
+
+  lint:
+    name: Lint and docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p hihash --all-targets --no-default-features -- -D warnings
+      - run: cargo clippy -p hihash --all-targets --features getrandom -- -D warnings
+      - run: cargo doc -p hihash --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  miri:
+    name: Miri
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@miri
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo miri test -p hihash --lib --test coverage --test structure --test seeding --test maps --test no_alloc
+      # Portable output: a big-endian and a 32-bit target must produce the same golden hashes.
+      - run: cargo miri test -p hihash --target s390x-unknown-linux-gnu --test portability
+      - run: cargo miri test -p hihash --target i686-unknown-linux-gnu --test portability
+
+  wasm:
+    name: WebAssembly
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1, wasm32-unknown-unknown
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p hihash --target wasm32-wasip1 --test portability --test structure
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+      - run: cargo build -p hihash --target wasm32-unknown-unknown
+      - run: cargo build -p hihash --target wasm32-unknown-unknown --no-default-features
+
+  no-std:
+    name: no_std (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - thumbv7em-none-eabihf
+          # These two have no atomic read-modify-write, which exercises the
+          # no-atomics fallback for the global seed and the seed stream.
+          - thumbv6m-none-eabi
+          - riscv32i-unknown-none-elf
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p hihash --target ${{ matrix.target }} --no-default-features
