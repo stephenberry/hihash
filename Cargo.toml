@@ -6,11 +6,12 @@ rust-version = "1.96"
 authors = ["Stephen Berry"]
 description = "A very fast, portable, non-cryptographic hasher for hash tables."
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/stephenberry/hihash"
 readme = "README.md"
 keywords = ["hash", "hasher", "hashmap", "no-std"]
 categories = ["algorithms", "data-structures", "no-std"]
-# `bench/` and `tools/` are for working on the crate itself.
-exclude = ["/bench/", "/tools/", "/tmp/"]
+# `bench/`, `tools/` and CI are for working on the crate itself.
+exclude = ["/bench/", "/tools/", "/tmp/", "/.github/"]
 
 [features]
 default = ["std"]
