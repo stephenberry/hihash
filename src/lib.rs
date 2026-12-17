@@ -1,11 +1,11 @@
 //! hihash is a very fast, portable, non-cryptographic hasher for hash tables.
 //!
-//! It is built on the same folded-multiply primitive as
-//! [foldhash](https://github.com/orlp/foldhash), redesigned for peak hash-table
-//! throughput on stable Rust, identical output on every platform, and fewer
-//! structural weaknesses. It makes **no** claim of HashDoS resistance: do not
-//! use it where an adversary chooses the keys and slow lookups would hurt you,
-//! and never for anything cryptographic.
+//! It is built for peak hash-table performance on stable Rust: low latency for
+//! the lookup that waits on a hash, high throughput across mixed key lengths,
+//! identical output on every platform, and integer widths and write order kept
+//! distinct. It makes **no** claim of HashDoS resistance: do not use it where
+//! an adversary chooses the keys and slow lookups would hurt you, and never
+//! for anything cryptographic.
 //!
 //! # Usage
 //!

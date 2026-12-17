@@ -2,7 +2,7 @@
 
 A very fast, portable, non-cryptographic hasher for hash tables, for Rust.
 
-hihash is built on the same folded-multiply primitive as [foldhash](https://github.com/orlp/foldhash), redesigned for peak hash-table performance on stable Rust, identical output on every platform, and fewer structural weaknesses. It addresses foldhash's open issues and pull requests (see [below](#relation-to-foldhash)).
+hihash is built for peak hash-table performance on stable Rust: low latency for the lookup that waits on a hash, high throughput across mixed key lengths, identical output on every platform, and integer widths and write order kept distinct (`1u8` and `1u16` never collide).
 
 hihash makes **no** claim of HashDoS resistance. Do not use it where an adversary chooses the keys and slow lookups would hurt you, and never for anything cryptographic.
 
@@ -79,11 +79,12 @@ In short: integers and strings up to 16 bytes match foldhash and rapidhash. From
 
 ## Design
 
-- **Folded multiply.** Every mixing step is `fold(x, y)`: the full 64×64→128-bit product, halves XOR-ed. Data enters as `fold(lo ^ key, hi + secret)`: XOR on one side and addition on the other, so complementing the input (or any fixed XOR difference) does not cancel out, which a plain `fold(lo ^ a, hi ^ b)` allows (foldhash [#50](https://github.com/orlp/foldhash/issues/50)).
+- **Folded multiply.** Every mixing step is `fold(x, y)`: the full 64×64→128-bit product, halves XOR-ed, the construction foldhash and rapidhash also use. Data enters as `fold(lo ^ key, hi + secret)`: XOR on one side and addition on the other, so complementing the input (or any fixed XOR difference) does not cancel out, as it can with a plain `fold(lo ^ a, hi ^ b)`.
 - **Integers** collect in a 16-byte buffer and are multiplied in only when it fills, so a key of up to 16 bytes of integers (`u64`, `(u32, u32)`, `(u64, u64)`, `u128`) costs one multiply.
 - **Byte strings** of 0 to 16 bytes take two overlapping reads and one multiply; 17 to 128 bytes take independent 16-byte lanes from both ends (one multiply of latency, however many lanes); longer strings run eight chained lanes per 128 bytes, with the tail hashed in parallel. The short path is inlined and everything longer is out of line, so `Hash` impls stay small.
 - **Widths and order are part of the input.** Every operation takes its secret from a table indexed by how many integer bytes are pending, so `1u8` and `1u16`, a string written before an integer and after it, or a flushed buffer and an unflushed one hash differently, at no cost once inlined (the index is a constant).
 - **No weak seeds.** The per-hasher seed starts the accumulator with its top bit forced on, so no seed makes zero-valued input multiply to zero.
+- **Seeding.** Each thread's stream of per-hasher seeds starts lazily from fresh entropy, so short-lived threads that reuse a stack (as thread pools do) still get distinct states. One process-wide secret is shared by all random states. Every state is `Send + Sync + Clone`, so maps work as usual with rayon and across threads.
 
 ## Portability
 
@@ -101,20 +102,6 @@ The test suite checks, under many seeds:
 - structured key sets (sequential integers, grids, padded numbers, paths, prefixes plus counters) spread uniformly over the low bits and top 7 bits that hashbrown uses, by chi-squared.
 
 `cargo run -p hihash-bench --release --example spread` prints the spread of hihash, foldhash, rapidhash and SipHash over these key sets side by side.
-
-## Relation to foldhash
-
-| foldhash | hihash |
-| --- | --- |
-| [#50](https://github.com/orlp/foldhash/issues/50): fixed-pair collisions at ≈2^-26.6, and cross-type write-stream ambiguities | XOR/add input step; secrets indexed by pending width and position. Both are tested. |
-| [#47](https://github.com/orlp/foldhash/issues/47), [PR #48](https://github.com/orlp/foldhash/pull/48): `RandomState` repeats on new threads | Each thread's seed stream starts lazily from fresh entropy, so threads reusing a stack still differ. Tested with sequential and concurrent threads. |
-| [#45](https://github.com/orlp/foldhash/issues/45): improving speed and quality | Eight lanes for long strings, lanes from both ends for medium ones, no wasted multiplies on the tail, a one-multiply short path. |
-| [PR #32](https://github.com/orlp/foldhash/pull/32): rapidhash-style improvements | One `&SharedSeed` instead of several arguments, no bounds checks on hot reads, single-codegen-unit benchmark profile. |
-| [#41](https://github.com/orlp/foldhash/issues/41): use with rayon and threads | All states are `Send + Sync + Clone`; documented. |
-| [#30](https://github.com/orlp/foldhash/issues/30): a `getrandom` feature | Optional `getrandom` feature. |
-| [#43](https://github.com/orlp/foldhash/issues/43): `FixedState` differs across architectures | Bit-identical output on every target, pinned by golden tests. |
-| [#18](https://github.com/orlp/foldhash/issues/18): `FixedState::with_seed` does not change the collision pattern | `SharedSeed::from_u64` with `SeedableRandomState` changes it; `FixedState::with_seed` documents that it only moves keys. |
-| [#28](https://github.com/orlp/foldhash/issues/28): states should not be `Copy` | None is `Copy`. |
 
 ## Development
 
