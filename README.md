@@ -45,7 +45,7 @@ No state is `Copy`: copying a state silently shares its seed, and filling one ma
 
 On targets without atomics, `RandomState` falls back to the fixed secrets and a per-hasher seed taken from the stack address.
 
-MSRV: Rust 1.85.
+MSRV: Rust 1.96.
 
 ## Performance
 
