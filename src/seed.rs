@@ -18,12 +18,46 @@ const WEYL: u64 = 0x9e37_79b9_7f4a_7c15;
 /// both 32-bit halves. Zero would turn its multiply into a constant.
 const FORCED_ONES: u64 = (1 << 63) | (1 << 31) | 1;
 
-/// One step of the splitmix64 output function: a strong 64-bit mixer that
-/// works in `const` context.
+/// One step of the splitmix64 output function: a strong 64-bit mixer, and a
+/// bijection, that works in `const` context.
 const fn splitmix(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     z ^ (z >> 31)
+}
+
+/// Makes a random 64-bit value a safe accumulator start: bit 63 set, and not
+/// equal to any of its own rotations.
+///
+/// The set bit keeps the accumulator from being zero, which would multiply
+/// zero input to zero whatever the secret, so `0u8`, `0u16` and runs of zero
+/// bytes would all collide. Byte strings key their read by the accumulator
+/// rotated by their length, so a rotation-symmetric accumulator, such as
+/// `u64::MAX`, would hash `"a"` like `"aa"`. A value equal to one of its
+/// rotations repeats with a period dividing 32, so it equals its rotation by
+/// 32; flipping bit 0 then makes bits 0 and 32 differ.
+///
+/// It fixes no other bit: a constant bit in the accumulator would be a
+/// constant bit in the multiplicand of every integer key, which some strides
+/// of those keys would line up with in every map.
+#[inline(always)]
+pub(crate) const fn condition_seed(seed: u64) -> u64 {
+    let seed = seed | (1 << 63);
+    if seed == seed.rotate_left(32) {
+        seed ^ 1
+    } else {
+        seed
+    }
+}
+
+/// Turns a caller's per-hasher seed into an accumulator start: mixed, so that
+/// `0`, `u64::MAX` and other patterned seeds are as good as any, then
+/// conditioned. The mix is a bijection, so distinct seeds give unrelated
+/// hashers: conditioning pairs up mixed values, so one other seed in about
+/// 2^64 shares a seed's hasher, and which one bears no relation to it.
+#[inline(always)]
+pub(crate) const fn prepare_seed(seed: u64) -> u64 {
+    condition_seed(splitmix(seed ^ PI[2]))
 }
 
 /// The secrets shared by many hashers.
@@ -52,6 +86,12 @@ pub struct SharedSeed {
     /// bytes, apart from `lanes` so a block in a round and the same block in
     /// the tail hash differently.
     pub(crate) rounds: [u64; 8],
+    /// XOR-ed into the key of the lanes that read backward from the end of a
+    /// 17 to 128-byte window, which can read the same block as a forward lane.
+    pub(crate) backward_key: u64,
+    /// XOR-ed into the starting key of the 128-byte rounds, whose first round
+    /// can read the same block as the tail window.
+    pub(crate) round_key: u64,
 }
 
 impl core::fmt::Debug for SharedSeed {
@@ -85,10 +125,12 @@ impl SharedSeed {
             flush: [0; 16],
             lanes: [0; 8],
             rounds: [0; 8],
+            backward_key: 0,
+            round_key: 0,
         };
         // `const fn` allows neither iterators nor `for`.
         let mut i = 0;
-        while i < 16 + 16 + 16 + 8 + 8 {
+        while i < 16 + 16 + 16 + 8 + 8 + 2 {
             state = state.wrapping_add(WEYL);
             let secret = splitmix(state) | FORCED_ONES;
             if i < 16 {
@@ -99,8 +141,12 @@ impl SharedSeed {
                 out.flush[i - 32] = secret;
             } else if i < 56 {
                 out.lanes[i - 48] = secret;
-            } else {
+            } else if i < 64 {
                 out.rounds[i - 56] = secret;
+            } else if i == 64 {
+                out.backward_key = secret;
+            } else {
+                out.round_key = secret;
             }
             i += 1;
         }
@@ -109,6 +155,10 @@ impl SharedSeed {
 
     /// The process-wide random secrets that [`RandomState`](crate::RandomState)
     /// uses, generated on first use.
+    ///
+    /// On targets without atomics there is no safe way to set up a
+    /// process-wide value, so this returns the
+    /// [fixed secrets](SharedSeed::global_fixed) there.
     #[inline]
     pub fn global_random() -> &'static SharedSeed {
         global::GlobalSeed::new().get()
@@ -124,10 +174,19 @@ impl SharedSeed {
 
 /// The secrets of [`FixedState`](crate::FixedState), and of
 /// [`RandomState`](crate::RandomState) on targets without atomics.
-static FIXED_SHARED_SEED: SharedSeed = SharedSeed::from_u64(PI[1]);
+///
+/// For an integer key a secret is the multiplier, the same in every program
+/// using these, so the seed was screened (`bench/examples/screen_fixed.rs`)
+/// against strided integers and tuple-shaped grids at every width. A
+/// family's score is its chi-squared per degree of freedom (1 is uniform),
+/// median over per-hasher seeds. Every multiplier has some family it serves
+/// poorly; of 2048 candidates, this one's worst family scores 7.3 under seeds
+/// the screen did not see, where the median candidate's worst scores 72 (and
+/// so do typical random secrets).
+static FIXED_SHARED_SEED: SharedSeed = SharedSeed::from_u64(FIXED_SHARED_SEED_INPUT);
 
-/// The default per-hasher seed of the fixed states.
-pub(crate) const FIXED_PER_HASHER_SEED: u64 = PI[2];
+/// The screened input to [`FIXED_SHARED_SEED`].
+const FIXED_SHARED_SEED_INPUT: u64 = 0x291;
 
 /// Absorbs one more word into an entropy pool.
 #[cfg_attr(not(any(feature = "std", target_has_atomic = "8")), allow(dead_code))]
@@ -147,9 +206,12 @@ fn entropy(local: usize) -> u64 {
     // Address-space layout randomization: stack, code and static addresses.
     static ANCHOR: u8 = 0;
     let mut pool = PI[0];
-    pool = absorb(pool, core::ptr::addr_of!(pool) as usize as u64);
-    pool = absorb(pool, entropy as fn(usize) -> u64 as usize as u64);
-    pool = absorb(pool, core::ptr::addr_of!(ANCHOR) as usize as u64);
+    pool = absorb(pool, (&raw const pool).addr() as u64);
+    pool = absorb(
+        pool,
+        (entropy as fn(usize) -> u64 as *const ()).addr() as u64,
+    );
+    pool = absorb(pool, (&raw const ANCHOR).addr() as u64);
     pool = absorb(pool, local as u64);
 
     #[cfg(feature = "getrandom")]
@@ -161,21 +223,13 @@ fn entropy(local: usize) -> u64 {
         }
     }
 
-    #[cfg(feature = "std")]
-    {
-        // The clock. Querying it panics on targets that have none.
-        #[cfg(not(any(
-            miri,
-            all(target_family = "wasm", target_os = "unknown"),
-            target_os = "zkvm"
-        )))]
-        if let Ok(since_epoch) = std::time::UNIX_EPOCH.elapsed() {
-            pool = absorb(pool, since_epoch.as_secs());
-            pool = absorb(pool, since_epoch.subsec_nanos() as u64);
-        }
-        // A heap address.
-        let boxed = std::boxed::Box::new(0_u8);
-        pool = absorb(pool, core::ptr::addr_of!(*boxed) as usize as u64);
+    // The clock, on the targets known to have one: querying it panics on those
+    // that do not, so an unknown target goes without. Nothing here allocates,
+    // so a global allocator may itself use a `RandomState`.
+    #[cfg(all(feature = "std", not(miri), any(unix, windows, target_os = "wasi")))]
+    if let Ok(since_epoch) = std::time::UNIX_EPOCH.elapsed() {
+        pool = absorb(pool, since_epoch.as_secs());
+        pool = absorb(pool, since_epoch.subsec_nanos() as u64);
     }
 
     // Chain every call through a global so consecutive calls differ even when
@@ -193,7 +247,8 @@ fn entropy(local: usize) -> u64 {
     splitmix(pool)
 }
 
-/// A fresh per-hasher seed.
+/// A fresh random per-hasher seed, to go through [`condition_seed`] (it is
+/// random already, so it needs no [`prepare_seed`] mix).
 #[inline]
 pub(crate) fn per_hasher_seed() -> u64 {
     #[cfg(feature = "std")]
@@ -210,7 +265,7 @@ pub(crate) fn per_hasher_seed() -> u64 {
         STREAM.with(|stream| {
             let mut position = stream.get();
             if position == 0 {
-                position = entropy(core::ptr::addr_of!(*stream) as usize);
+                position = entropy(core::ptr::from_ref(stream).addr());
             }
             position = position.wrapping_add(WEYL);
             stream.set(position);
@@ -222,22 +277,30 @@ pub(crate) fn per_hasher_seed() -> u64 {
     {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
-        // One global stream, advanced with a racy load and store instead of a
+        // One global stream, started from fresh entropy (the OS's, with
+        // `getrandom`) and advanced with a racy load and store instead of a
         // contended read-modify-write. Racing threads still get different
-        // seeds because each mixes in its own stack address.
+        // seeds because each mixes in its own stack address. Zero means "not
+        // started yet"; should the stream ever land on zero, the next call
+        // just draws fresh entropy.
         static STREAM: AtomicUsize = AtomicUsize::new(0);
         let local = 0_u8;
-        let stack = core::ptr::addr_of!(local) as usize as u64;
-        let position = absorb(STREAM.load(Ordering::Relaxed) as u64 ^ WEYL, stack);
+        let stack = (&raw const local).addr();
+        let mut stream = STREAM.load(Ordering::Relaxed) as u64;
+        if stream == 0 {
+            stream = entropy(stack);
+        }
+        let position = absorb(stream ^ WEYL, stack as u64);
         STREAM.store(position as usize, Ordering::Relaxed);
         fold(position ^ PI[1], PI[2] | FORCED_ONES)
     }
 
     #[cfg(all(not(feature = "std"), not(target_has_atomic = "ptr")))]
     {
-        // No shared state to advance: the stack address is all there is.
+        // No shared state to advance: the stack address is all there is, so
+        // states made at the same stack depth get the same seed.
         let local = 0_u8;
-        let stack = core::ptr::addr_of!(local) as usize as u64;
+        let stack = (&raw const local).addr() as u64;
         fold(stack ^ PI[1], PI[2] | FORCED_ONES)
     }
 }
@@ -274,12 +337,14 @@ mod global {
             flush: [0; 16],
             lanes: [0; 8],
             rounds: [0; 8],
+            backward_key: 0,
+            round_key: 0,
         }),
     };
 
     /// Proof that the global secrets are initialized. Zero-sized, so a
     /// [`RandomState`](crate::RandomState) is just its 8-byte seed.
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy)]
     pub(crate) struct GlobalSeed {
         _initialized: (),
     }
@@ -305,7 +370,7 @@ mod global {
     #[inline(never)]
     fn initialize() {
         // Generate outside the critical section so it stays a few stores long.
-        let seed = SharedSeed::from_u64(entropy(core::ptr::addr_of!(STORAGE) as usize));
+        let seed = SharedSeed::from_u64(entropy((&raw const STORAGE).addr()));
         loop {
             match STORAGE.state.compare_exchange_weak(
                 UNINIT,
@@ -336,7 +401,7 @@ mod global {
 
     /// Without atomics there is no safe one-time initialization, so random
     /// states share the fixed secrets and differ by per-hasher seed only.
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy)]
     pub(crate) struct GlobalSeed {
         _private: (),
     }
@@ -355,3 +420,42 @@ mod global {
 }
 
 pub(crate) use global::GlobalSeed;
+
+#[cfg(test)]
+mod tests {
+    use super::{condition_seed, prepare_seed, splitmix};
+
+    /// Conditioned starts are nonzero and equal none of their rotations, and
+    /// conditioning an already conditioned start changes nothing.
+    #[test]
+    fn conditioned_seeds_have_no_rotational_symmetry() {
+        let mut values = vec![
+            0,
+            1,
+            u64::MAX,
+            u64::MAX >> 1,
+            1 << 63,
+            1 << 31,
+            0xaaaa_aaaa_aaaa_aaaa,
+            0x8000_0000_8000_0000,
+            0xffff_ffff,
+            0x0101_0101_0101_0101,
+            0x8080_8080_8080_8080,
+        ];
+        values.extend((0..1000).map(splitmix));
+        // Every value with a period dividing 32, generated from its first 32 bits.
+        values.extend((0..1000_u64).map(|i| {
+            let half = splitmix(i) & 0xffff_ffff;
+            half | (half << 32)
+        }));
+        for &v in &values {
+            for start in [condition_seed(v), prepare_seed(v)] {
+                assert_ne!(start, 0);
+                assert_eq!(condition_seed(start), start, "{v:#x}");
+                for r in 1..64 {
+                    assert_ne!(start.rotate_left(r), start, "{v:#x} rotated by {r}");
+                }
+            }
+        }
+    }
+}

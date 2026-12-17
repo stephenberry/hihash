@@ -34,9 +34,17 @@ fn states() -> Vec<SeedableRandomState> {
 #[test]
 fn every_byte_bit_matters() {
     // Past every size class: short, medium, long with a short and a long tail.
-    let max_len = if cfg!(miri) { 40 } else { 600 };
+    // Miri, being slow, takes every short and medium boundary and a few long
+    // lengths, enough to run every read of the long path.
+    let lens: Vec<usize> = if cfg!(miri) {
+        (0..=40)
+            .chain([63, 64, 65, 127, 128, 129, 144, 145, 256, 257])
+            .collect()
+    } else {
+        (0..=600).collect()
+    };
     for state in states() {
-        for len in 0..=max_len {
+        for &len in &lens {
             let mut bytes = data(len, len as u64);
             let base = {
                 let mut h = state.build_hasher();

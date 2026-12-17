@@ -73,12 +73,10 @@ fn concurrent_threads_differ() {
 
 #[test]
 fn global_secrets_are_shared_and_random() {
-    let a: *const SharedSeed = SharedSeed::global_random();
-    let b: *const SharedSeed =
-        std::thread::spawn(|| SharedSeed::global_random() as *const SharedSeed as usize)
-            .join()
-            .unwrap() as *const SharedSeed;
-    assert_eq!(a, b, "one process-wide secret");
+    let address = || core::ptr::from_ref(SharedSeed::global_random()).addr();
+    let here = address();
+    let there = std::thread::spawn(address).join().unwrap();
+    assert_eq!(here, there, "one process-wide secret");
     assert!(!std::ptr::eq(
         SharedSeed::global_random(),
         SharedSeed::global_fixed()

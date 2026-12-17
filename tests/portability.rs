@@ -168,22 +168,22 @@ const CASES: [Case; 4] = [
 /// `GOLDEN[state][case]`, in the order of [`states`] and [`CASES`].
 const GOLDEN: [[u64; 4]; 3] = [
     [
-        0x2f546290eeaf4c5e,
-        0x4a004da918dfcd4d,
-        0x230e385b63854258,
-        0x133a2c7ec182f503,
+        0xcfabd79404b642bc,
+        0x972d8eeed7b24f82,
+        0x8550c2a96c51798f,
+        0xf036bbe29bcb2302,
     ], // FixedState::default()
     [
-        0xfcb7c6d5c5d94a22,
-        0x407114b06071929c,
-        0x50390a744d4f0c25,
-        0x073c2adeeedf07da,
+        0xfa7fb38352f1eb7c,
+        0x857d8cfa12ff8573,
+        0x0abff29a5a800b0f,
+        0xbf6d6585c6023dbe,
     ], // FixedState::with_seed
     [
-        0x8dcf4f3992827c6b,
-        0x28bce04ce8b920d2,
-        0xc37b6f780cc2bb59,
-        0x51f821474ecbffaa,
+        0x8871a92eb3726437,
+        0xd1c6fe61384d0e2c,
+        0x263c3f1f7a202502,
+        0xe881a7af5a56da1a,
     ], // SeedableRandomState::with_seed
 ];
 

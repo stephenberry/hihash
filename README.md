@@ -40,8 +40,10 @@ No state is `Copy`: copying a state silently shares its seed, and filling one ma
 
 ### Features
 
-- `std` (default): `HashMap`/`HashSet` aliases, `HashMapExt`/`HashSetExt`, and per-thread seed streams. Without it the crate is `no_std` with no allocation.
-- `getrandom`: seed the process-wide secrets and each thread's seed stream from the operating system's random source, instead of address-space layout, the clock and the heap.
+- `std` (default): `HashMap`/`HashSet` aliases, `HashMapExt`/`HashSetExt`, and per-thread seed streams. Without it the crate is `no_std`. hihash itself never allocates, so even a global allocator can use it.
+- `getrandom`: seed the process-wide secrets and the per-hasher seed stream from the operating system's random source, in addition to address-space layout and the clock.
+
+On targets without atomics, `RandomState` falls back to the fixed secrets and a per-hasher seed taken from the stack address.
 
 MSRV: Rust 1.85.
 
@@ -81,14 +83,15 @@ In short: integers and strings up to 16 bytes match foldhash and rapidhash. From
 
 - **Folded multiply.** Every mixing step is `fold(x, y)`: the full 64×64→128-bit product, halves XOR-ed, the construction foldhash and rapidhash also use. Data enters as `fold(lo ^ key, hi + secret)`: XOR on one side and addition on the other, so complementing the input (or any fixed XOR difference) does not cancel out, as it can with a plain `fold(lo ^ a, hi ^ b)`.
 - **Integers** collect in a 16-byte buffer and are multiplied in only when it fills, so a key of up to 16 bytes of integers (`u64`, `(u32, u32)`, `(u64, u64)`, `u128`) costs one multiply.
-- **Byte strings** of 0 to 16 bytes take two overlapping reads and one multiply; 17 to 128 bytes take independent 16-byte lanes from both ends (one multiply of latency, however many lanes); longer strings run eight chained lanes per 128 bytes, with the tail hashed in parallel. The short path is inlined and everything longer is out of line, so `Hash` impls stay small.
+- **Byte strings** of 0 to 16 bytes take two overlapping reads and one multiply; 17 to 128 bytes take independent 16-byte lanes from both ends (one multiply of latency, however many lanes); longer strings run eight chained lanes per 128 bytes, with the tail hashed in parallel. Lanes that can read the same block (a forward and a backward lane, or a round and the tail) are keyed apart, so a shared block never enters two multiplies with the same multiplicand. The short path is inlined and everything longer is out of line, so `Hash` impls stay small.
 - **Widths and order are part of the input.** Every operation takes its secret from a table indexed by how many integer bytes are pending, so `1u8` and `1u16`, a string written before an integer and after it, or a flushed buffer and an unflushed one hash differently, at no cost once inlined (the index is a constant).
-- **No weak seeds.** The per-hasher seed starts the accumulator with its top bit forced on, so no seed makes zero-valued input multiply to zero.
+- **No weak seeds.** A per-hasher seed you pass is mixed first, so `0`, `u64::MAX` and other patterned seeds are as good as any, and distinct seeds give unrelated hashers. Every accumulator start then has its top bit set (so zero-valued input never multiplies to zero) and differs from all of its own rotations (so strings of different lengths, whose reads are keyed by the accumulator rotated by the length, never share a key).
+- **Screened fixed secrets.** For an integer key a secret is the multiplier, and `FixedState`'s secrets are the same in every program, so they were screened (`bench/examples/screen_fixed.rs`) against strided integers (aligned pointers, IDs in high bits) and tuple-shaped grids. Every single multiplier serves some such family poorly; by chi-squared, the screened one's worst family is about a tenth as uneven as a typical choice's.
 - **Seeding.** Each thread's stream of per-hasher seeds starts lazily from fresh entropy, so short-lived threads that reuse a stack (as thread pools do) still get distinct states. One process-wide secret is shared by all random states. Every state is `Send + Sync + Clone`, so maps work as usual with rayon and across threads.
 
 ## Portability
 
-For given seeds, a `HiHasher` produces the same `u64` on every target: 64- and 32-bit (`usize` and `isize` are hashed as 64-bit values), little- and big-endian (bytes are read little-endian), with or without a native 64×64→128-bit multiply (the 32-bit path computes the exact product). `tests/portability.rs` pins golden values and is checked on aarch64, wasm32 (32-bit, narrow multiply), and under Miri on s390x (big-endian) and i686.
+For given seeds, a `HiHasher` produces the same `u64` on every target: 64- and 32-bit (`usize` and `isize` are hashed as 64-bit values), little- and big-endian (bytes are read little-endian), with or without a native 64×64→128-bit multiply (the 32-bit path computes the exact product). `tests/portability.rs` pins golden values; the commands under [Development](#development) run it natively, on wasm32 (32-bit, narrow multiply), and under Miri on s390x (big-endian) and i686.
 
 This covers the hasher. A type's `Hash` impl decides what is fed to it, and the standard library does not promise that is the same across platforms or Rust versions (`[u32]`, for example, is hashed as its native-endian bytes). Output may change between hihash versions that are not semver-compatible.
 
@@ -99,7 +102,9 @@ The test suite checks, under many seeds:
 - every bit of every byte of strings of 0 to 600 bytes, and every bit of every integer width, changes the hash;
 - distinct write streams (widths, orders, string boundaries, length extension) never collide for every seed;
 - structured differences (complements, single-bit flips, half complements) on short inputs collide no more often than chance, with a control showing the test detects the `fold(lo ^ a, hi ^ b)` weakness;
-- structured key sets (sequential integers, grids, padded numbers, paths, prefixes plus counters) spread uniformly over the low bits and top 7 bits that hashbrown uses, by chi-squared.
+- counters at every position of byte strings of every length up to 300 bytes give no full 64-bit collisions;
+- patterned per-hasher seeds (`0`, `u64::MAX`, repeating bytes) keep strings of different lengths apart;
+- structured key sets (sequential integers, strided integers, grids, padded numbers, paths, prefixes plus counters) spread uniformly over the low bits and top 7 bits that hashbrown uses, by chi-squared, with `FixedState` checked on its own under many per-hasher seeds.
 
 `cargo run -p hihash-bench --release --example spread` prints the spread of hihash, foldhash, rapidhash and SipHash over these key sets side by side.
 
@@ -108,6 +113,10 @@ The test suite checks, under many seeds:
 ```sh
 cargo test                                       # unit, structure, coverage, seeding, quality, portability
 cargo test --release --lib -- --ignored          # 2^32-trial differential test (~1 min)
+cargo +nightly miri test --target s390x-unknown-linux-gnu --test portability   # big-endian
+cargo +nightly miri test --target i686-unknown-linux-gnu --test portability    # 32-bit
+CARGO_TARGET_WASM32_WASIP1_RUNNER=wasmtime cargo test --target wasm32-wasip1 --test portability
+cargo run --release -p hihash-bench --example screen_fixed 2048   # how FixedState's secrets were picked (~5 min)
 tools/fetch-bench-data.sh                        # word and URL lists for benchmarks
 cargo bench -p hihash-bench --bench lengths      # ns per hash by key length
 cargo bench -p hihash-bench --bench compare      # criterion: hash and map workloads

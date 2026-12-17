@@ -35,7 +35,9 @@
 //!
 //! - [`RandomState`] (8 bytes) gives every map its own per-hasher seed and
 //!   shares one process-wide secret. Prefer it: distinct seeds keep copying
-//!   entries from one map into another linear rather than quadratic.
+//!   entries from one map into another linear rather than quadratic. (On
+//!   targets without atomics it falls back to the fixed secrets and a
+//!   per-hasher seed taken from the stack address.)
 //! - [`FixedState`] (8 bytes) is fully deterministic. Its hashes are the same in
 //!   every run and on every platform (see [Portability](#portability)).
 //! - [`SeedableRandomState`] (16 bytes) takes both seeds from you, including a
@@ -65,10 +67,11 @@
 //! # Features
 //!
 //! - `std` (default): the map and set aliases, and per-thread seed streams.
-//!   Without it the crate is `#![no_std]`.
-//! - `getrandom`: seed the process-wide secret and each thread's seed stream
-//!   from the operating system's random source instead of address-space
-//!   layout, the clock and the heap.
+//!   Without it the crate is `#![no_std]`. hihash itself never allocates, so a
+//!   global allocator may itself use a [`RandomState`].
+//! - `getrandom`: seed the process-wide secret and the per-hasher seed stream
+//!   from the operating system's random source, in addition to address-space
+//!   layout and the clock.
 
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
 

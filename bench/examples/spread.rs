@@ -62,19 +62,7 @@ fn report<K: Hash>(name: &str, keys: &[K], bits: u32) {
             "rapidhash",
             spread(keys, bits, rapidhash::fast::SeedableState::new, seeds),
         ),
-        (
-            "siphash",
-            spread(
-                keys,
-                bits,
-                |s| {
-                    #[allow(deprecated)]
-                    std::hash::BuildHasherDefault::<std::hash::SipHasher>::default();
-                    SipState(s)
-                },
-                seeds,
-            ),
-        ),
+        ("siphash", spread(keys, bits, SipState, seeds)),
     ];
     for (hasher, (low, top)) in rows {
         println!("  {hasher:>10}  low bits {low:>9.1}  top 7 bits {top:>7.1}");

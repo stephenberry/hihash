@@ -106,26 +106,35 @@ fn hash_beyond_short(bytes: &[u8], key: u64, seeds: &SharedSeed) -> u64 {
 /// Lanes read forward from the start and backward from the end; together they
 /// cover every byte. Each lane has its own secret, so moving a block from one
 /// lane to another changes the hash.
+///
+/// At some lengths a forward and a backward lane read the very same block (at
+/// 48 bytes, both read bytes 16 to 32). Were the two keyed alike, the block
+/// would enter both multiplies as `x * (y + s1)` and `x * (y + s2)`, products
+/// a constant apart, and their XOR would keep only a fraction of the entropy
+/// in `y`. The backward lanes take a key of their own, so a shared block meets
+/// two unrelated multiplicands.
 #[inline(always)]
 fn hash_medium(bytes: &[u8], key: u64, seeds: &SharedSeed) -> u64 {
     let len = bytes.len();
     debug_assert!((17..=128).contains(&len));
     let s = &seeds.lanes;
+    let back_key = key ^ seeds.backward_key;
     let lane = |lo: u64, hi: u64, secret: u64| fold(lo ^ key, hi.wrapping_add(secret));
+    let back = |lo: u64, hi: u64, secret: u64| fold(lo ^ back_key, hi.wrapping_add(secret));
     // SAFETY: every read below is guarded by a length that keeps it inside
     // `bytes`: with len >= 17, `len - 16 >= 1`; with len > 32, offsets up to 24
     // and `len - 32 >= 1`; with len > 64, offsets up to 56 and `len - 64 >= 1`.
     unsafe {
         let mut h = lane(read_u64(bytes, 0), read_u64(bytes, 8), s[0])
-            ^ lane(read_u64(bytes, len - 16), read_u64(bytes, len - 8), s[1]);
+            ^ back(read_u64(bytes, len - 16), read_u64(bytes, len - 8), s[1]);
         if len > 32 {
             h ^= lane(read_u64(bytes, 16), read_u64(bytes, 24), s[2])
-                ^ lane(read_u64(bytes, len - 32), read_u64(bytes, len - 24), s[3]);
+                ^ back(read_u64(bytes, len - 32), read_u64(bytes, len - 24), s[3]);
             if len > 64 {
                 h ^= lane(read_u64(bytes, 32), read_u64(bytes, 40), s[4])
                     ^ lane(read_u64(bytes, 48), read_u64(bytes, 56), s[5])
-                    ^ lane(read_u64(bytes, len - 64), read_u64(bytes, len - 56), s[6])
-                    ^ lane(read_u64(bytes, len - 48), read_u64(bytes, len - 40), s[7]);
+                    ^ back(read_u64(bytes, len - 64), read_u64(bytes, len - 56), s[6])
+                    ^ back(read_u64(bytes, len - 48), read_u64(bytes, len - 40), s[7]);
             }
         }
         h
@@ -136,8 +145,9 @@ fn hash_medium(bytes: &[u8], key: u64, seeds: &SharedSeed) -> u64 {
 /// enough independent multiplies to keep the multipliers busy through their
 /// latency, and the last 1 to 128 bytes go through [`hash_medium`], so no input
 /// pays for more multiplies than its length needs. The tail does not wait for
-/// the rounds: the two are XOR-ed, with their own secrets keeping a block in
-/// one from cancelling the same block in the other.
+/// the rounds: the two are XOR-ed. When the tail's window reaches back into
+/// the only round (129 bytes: both then read bytes 112 to 128), the rounds'
+/// own key and secrets keep that block from entering both alike.
 ///
 /// Out of line, so the medium path it shares a caller with is not burdened
 /// with eight lanes' worth of registers.
@@ -146,7 +156,7 @@ fn hash_long(bytes: &[u8], key: u64, seeds: &SharedSeed) -> u64 {
     let len = bytes.len();
     debug_assert!(len > 128);
     let s = &seeds.rounds;
-    let mut lanes = [key; 8];
+    let mut lanes = [key ^ seeds.round_key; 8];
     let mut rest = bytes;
     while let Some((block, tail)) = rest.split_first_chunk::<128>() {
         for i in 0..8 {

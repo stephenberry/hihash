@@ -6,14 +6,33 @@
 
 use core::hash::BuildHasher;
 
-use crate::hasher::{HiHasher, prepare_seed};
-use crate::seed::{FIXED_PER_HASHER_SEED, GlobalSeed, SharedSeed, per_hasher_seed};
+use crate::hasher::HiHasher;
+use crate::seed::{GlobalSeed, SharedSeed, condition_seed, per_hasher_seed, prepare_seed};
+
+/// Debug output for a state: its type, but not its seed, which is an internal
+/// value with nothing to read in it.
+macro_rules! opaque_debug {
+    ($($state:ty),*) => {$(
+        impl core::fmt::Debug for $state {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.debug_struct(stringify!($state)).finish_non_exhaustive()
+            }
+        }
+    )*};
+}
+
+opaque_debug!(RandomState, FixedState, SeedableRandomState);
 
 /// A [`BuildHasher`] with a fresh per-hasher seed and the process-wide random
 /// [`SharedSeed`]. The default choice for hash maps and sets.
 ///
 /// It is 8 bytes: the shared secrets live in a static.
-#[derive(Clone, Debug)]
+///
+/// On targets without atomics, every `RandomState` uses the
+/// [fixed secrets](SharedSeed::global_fixed), and its per-hasher seed comes
+/// from the stack address alone, so states made at the same stack depth hash
+/// alike.
+#[derive(Clone)]
 pub struct RandomState {
     per_hasher_seed: u64,
     global: GlobalSeed,
@@ -25,7 +44,7 @@ impl RandomState {
     #[must_use]
     pub fn new() -> RandomState {
         RandomState {
-            per_hasher_seed: prepare_seed(per_hasher_seed()),
+            per_hasher_seed: condition_seed(per_hasher_seed()),
             global: GlobalSeed::new(),
         }
     }
@@ -55,24 +74,23 @@ impl BuildHasher for RandomState {
 /// seed can degrade to quadratic time when one is filled from another's
 /// iteration order. Give each such map its own seed with
 /// [`with_seed`](FixedState::with_seed).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct FixedState {
     per_hasher_seed: u64,
 }
 
 impl FixedState {
     /// Creates a fixed state from a per-hasher seed. `with_seed(0)` equals
-    /// `FixedState::default()`.
+    /// `FixedState::default()`, and every state hashes like
+    /// [`HiHasher::with_seed(seed, SharedSeed::global_fixed())`](HiHasher::with_seed).
     ///
     /// This moves where keys land, not which keys collide; for that, use
-    /// [`SeedableRandomState::with_seed`] with your own [`SharedSeed`]. Seeds
-    /// that differ only in their top bit hash alike (see
-    /// [`HiHasher::with_seed`]).
+    /// [`SeedableRandomState::with_seed`] with your own [`SharedSeed`].
     #[inline(always)]
     #[must_use]
     pub const fn with_seed(per_hasher_seed: u64) -> FixedState {
         FixedState {
-            per_hasher_seed: prepare_seed(per_hasher_seed ^ FIXED_PER_HASHER_SEED),
+            per_hasher_seed: prepare_seed(per_hasher_seed),
         }
     }
 }
@@ -97,7 +115,7 @@ impl BuildHasher for FixedState {
 /// you, including your own [`SharedSeed`].
 ///
 /// It is 16 bytes, since it holds a reference to its secrets.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SeedableRandomState {
     per_hasher_seed: u64,
     shared_seed: &'static SharedSeed,
@@ -109,7 +127,7 @@ impl SeedableRandomState {
     #[must_use]
     pub fn random() -> SeedableRandomState {
         SeedableRandomState {
-            per_hasher_seed: prepare_seed(per_hasher_seed()),
+            per_hasher_seed: condition_seed(per_hasher_seed()),
             shared_seed: SharedSeed::global_random(),
         }
     }
@@ -121,8 +139,9 @@ impl SeedableRandomState {
         SeedableRandomState::with_seed(0, SharedSeed::global_fixed())
     }
 
-    /// Creates a state from a per-hasher seed and shared secrets.
-    /// `with_seed(s, SharedSeed::global_fixed())` hashes like
+    /// Creates a state from a per-hasher seed and shared secrets. It hashes
+    /// like [`HiHasher::with_seed(s, shared_seed)`](HiHasher::with_seed), and
+    /// so `with_seed(s, SharedSeed::global_fixed())` like
     /// [`FixedState::with_seed(s)`](FixedState::with_seed).
     #[inline(always)]
     #[must_use]
@@ -131,7 +150,7 @@ impl SeedableRandomState {
         shared_seed: &'static SharedSeed,
     ) -> SeedableRandomState {
         SeedableRandomState {
-            per_hasher_seed: prepare_seed(per_hasher_seed ^ FIXED_PER_HASHER_SEED),
+            per_hasher_seed: prepare_seed(per_hasher_seed),
             shared_seed,
         }
     }

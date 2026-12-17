@@ -4,7 +4,7 @@ use core::hash::Hasher;
 
 use crate::bytes::hash_bytes;
 use crate::fold;
-use crate::seed::SharedSeed;
+use crate::seed::{SharedSeed, condition_seed, prepare_seed};
 
 /// The hihash [`Hasher`].
 ///
@@ -35,34 +35,32 @@ pub struct HiHasher<'a> {
     seeds: &'a SharedSeed,
 }
 
-/// Prepares a per-hasher seed to start an accumulator: its top bit is forced on.
-///
-/// An accumulator of zero would multiply zero input to zero whatever the
-/// secret, so `0u8`, `0u16` and runs of zero bytes would all collide. With the
-/// bit forced, no seed is weak, at the price of seeds that differ only in
-/// their top bit hashing alike.
-#[inline(always)]
-pub(crate) const fn prepare_seed(per_hasher_seed: u64) -> u64 {
-    per_hasher_seed | (1 << 63)
-}
-
 impl<'a> HiHasher<'a> {
     /// Creates a hasher from a per-hasher seed and shared secrets.
     ///
-    /// The top bit of the seed is ignored: seeds that differ only there make
-    /// the same hasher. (It is forced on, since an all-zero seed would hash
-    /// zero-valued integers of every width alike.)
+    /// Any seed works, `0` and `u64::MAX` included: it is mixed before use, so
+    /// distinct seeds make unrelated hashers. The states hash exactly like
+    /// this: [`SeedableRandomState::with_seed(s, shared)`] and, with the fixed
+    /// secrets, [`FixedState::with_seed(s)`].
+    ///
+    /// The mix costs two multiplies, which a constant seed folds away at
+    /// compile time. The states mix their seed once, when made, so building
+    /// hashers from them costs nothing.
+    ///
+    /// [`SeedableRandomState::with_seed(s, shared)`]: crate::SeedableRandomState::with_seed
+    /// [`FixedState::with_seed(s)`]: crate::FixedState::with_seed
     #[inline(always)]
     #[must_use]
     pub const fn with_seed(per_hasher_seed: u64, shared_seed: &'a SharedSeed) -> HiHasher<'a> {
         HiHasher::with_prepared_seed(prepare_seed(per_hasher_seed), shared_seed)
     }
 
-    /// Creates a hasher from a seed already passed through [`prepare_seed`],
-    /// as the states store theirs, so building a hasher costs nothing.
+    /// Creates a hasher from a seed already passed through [`prepare_seed`]
+    /// or [`condition_seed`], as the states store theirs, so building a hasher
+    /// costs nothing.
     #[inline(always)]
     pub(crate) const fn with_prepared_seed(seed: u64, shared_seed: &'a SharedSeed) -> HiHasher<'a> {
-        debug_assert!(seed == prepare_seed(seed));
+        debug_assert!(seed == condition_seed(seed));
         HiHasher {
             acc: seed,
             pending: 0,

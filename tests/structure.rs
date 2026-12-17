@@ -164,12 +164,34 @@ fn length_extension_is_distinct() {
     assert_distinct(&refs);
 }
 
+static SHARED: [SharedSeed; 3] = [
+    SharedSeed::from_u64(0),
+    SharedSeed::from_u64(1),
+    SharedSeed::from_u64(u64::MAX),
+];
+
 #[test]
-fn fixed_state_matches_seedable_fixed() {
-    let fixed = FixedState::with_seed(42);
-    let seedable = SeedableRandomState::with_seed(42, SharedSeed::global_fixed());
-    for key in ["", "a", "hello world", "a string longer than sixteen bytes"] {
-        assert_eq!(fixed.hash_one(key), seedable.hash_one(key));
+fn constructors_with_the_same_seeds_agree() {
+    let hash = |mut h: HiHasher<'_>, key: &str| {
+        h.write(key.as_bytes());
+        h.finish()
+    };
+    for seed in [0, 1, 42, u64::MAX, 0x0123_4567_89ab_cdef] {
+        for key in ["", "a", "hello world", "a string longer than sixteen bytes"] {
+            for shared in &SHARED {
+                assert_eq!(
+                    hash(
+                        SeedableRandomState::with_seed(seed, shared).build_hasher(),
+                        key
+                    ),
+                    hash(HiHasher::with_seed(seed, shared), key)
+                );
+            }
+            let fixed = hash(HiHasher::with_seed(seed, SharedSeed::global_fixed()), key);
+            assert_eq!(hash(FixedState::with_seed(seed).build_hasher(), key), fixed);
+            let seedable = SeedableRandomState::with_seed(seed, SharedSeed::global_fixed());
+            assert_eq!(hash(seedable.build_hasher(), key), fixed);
+        }
     }
     assert_eq!(
         FixedState::default().hash_one(1_u64),
@@ -178,5 +200,98 @@ fn fixed_state_matches_seedable_fixed() {
     assert_eq!(
         FixedState::default().hash_one(1_u64),
         SeedableRandomState::fixed().hash_one(1_u64)
+    );
+}
+
+/// Byte strings key their reads by the accumulator rotated by their length,
+/// so an accumulator equal to one of its rotations would hash `"a"` like
+/// `"aa"`. Seeds are mixed and conditioned so that none, however patterned,
+/// starts one.
+#[test]
+fn patterned_seeds_keep_lengths_apart() {
+    let patterned = [
+        0,
+        1,
+        u64::MAX,
+        u64::MAX >> 1,
+        1 << 63,
+        0xaaaa_aaaa_aaaa_aaaa,
+        0x5555_5555_5555_5555,
+        0x8080_8080_8080_8080,
+        0x0101_0101_0101_0101,
+        0xffff_ffff,
+        0xffff_ffff_0000_0000,
+        0x8000_0000_8000_0000,
+    ];
+    let max_len = if cfg!(miri) { 20 } else { 200 };
+    for seed in patterned {
+        for shared in [SharedSeed::global_fixed(), &SharedSeed::from_u64(seed)] {
+            for byte in [b'a', 0] {
+                let mut hashes: Vec<u64> = (0..=max_len)
+                    .map(|n| {
+                        let mut h = HiHasher::with_seed(seed, shared);
+                        h.write(&vec![byte; n]);
+                        h.finish()
+                    })
+                    .collect();
+                hashes.sort_unstable();
+                hashes.dedup();
+                assert_eq!(
+                    hashes.len(),
+                    max_len + 1,
+                    "seed {seed:#x}, byte {byte}: lengths collide"
+                );
+            }
+        }
+        // Through `Hash for str`, which appends a terminator byte.
+        let state = FixedState::with_seed(seed);
+        assert_ne!(state.hash_one("a"), state.hash_one("aa"), "seed {seed:#x}");
+        assert_ne!(state.hash_one(""), state.hash_one("\0"), "seed {seed:#x}");
+    }
+}
+
+/// Seeds are mixed, so seeds that differ in one bit, top bit included, give
+/// unrelated hashers.
+#[test]
+fn nearby_seeds_give_different_hashers() {
+    let fingerprint = |seed: u64| {
+        let state = FixedState::with_seed(seed);
+        (state.hash_one(0_u64), state.hash_one("key"))
+    };
+    let mut seen = std::collections::HashSet::new();
+    let n = if cfg!(miri) { 8 } else { 256 };
+    for seed in 0..n {
+        for bit in 0..64 {
+            let neighbor = seed ^ (1 << bit);
+            assert_ne!(
+                fingerprint(seed),
+                fingerprint(neighbor),
+                "{seed:#x} and {neighbor:#x}"
+            );
+        }
+        assert!(
+            seen.insert(fingerprint(seed)),
+            "seed {seed} repeats a hasher"
+        );
+    }
+}
+
+#[test]
+fn debug_output_shows_no_seed() {
+    assert_eq!(
+        format!("{:?}", FixedState::with_seed(7)),
+        "FixedState { .. }"
+    );
+    assert_eq!(
+        format!("{:?}", hihash::RandomState::new()),
+        "RandomState { .. }"
+    );
+    assert_eq!(
+        format!("{:?}", SeedableRandomState::fixed()),
+        "SeedableRandomState { .. }"
+    );
+    assert_eq!(
+        format!("{:?}", SharedSeed::from_u64(7)),
+        "SharedSeed { .. }"
     );
 }

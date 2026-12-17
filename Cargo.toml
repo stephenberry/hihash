@@ -17,8 +17,8 @@ default = ["std"]
 # `HashMap`/`HashSet` aliases, and thread-local per-hasher seeding (cheaper and better spread
 # across threads than the global atomic `no_std` falls back to).
 std = []
-# Seed the global secret and each thread's per-hasher seed stream from the operating system's
-# random source. Without it, entropy comes from address-space layout, the clock and the heap.
+# Seed the global secret and the per-hasher seed stream from the operating system's random
+# source as well as from address-space layout and the clock.
 # On `wasm32-unknown-unknown`, `getrandom` needs a backend chosen; see its documentation.
 getrandom = ["dep:getrandom"]
 
@@ -27,6 +27,11 @@ getrandom = { version = "0.4", optional = true, default-features = false }
 
 [dev-dependencies]
 hashbrown = "0.16"
+
+[[test]]
+# Installs a counting global allocator, so it runs alone, without the test harness.
+name = "no_alloc"
+harness = false
 
 [lints]
 workspace = true
