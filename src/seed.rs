@@ -76,7 +76,9 @@ pub(crate) const fn prepare_seed(seed: u64) -> u64 {
 pub struct SharedSeed {
     /// High-side secret of a byte-string write, by pending integer bytes (0..16).
     pub(crate) write: [u64; 16],
-    /// High-side secret of `finish`, by pending integer bytes minus one (1..16).
+    /// High-side secret of `finish`, by pending integer bytes minus one
+    /// (1..=16). The last is `flush`'s: finishing on a full buffer absorbs it
+    /// exactly as a flush would.
     pub(crate) finish: [u64; 16],
     /// High-side secret of an integer flush, by flushed integer bytes minus one (1..=16).
     pub(crate) flush: [u64; 16],
@@ -150,6 +152,7 @@ impl SharedSeed {
             }
             i += 1;
         }
+        out.finish[15] = out.flush[15];
         out
     }
 

@@ -58,6 +58,9 @@ Throughput first, then latency:
 | `u64` | 0.61 | **0.60** | **0.60** | 0.50 | | 4.16 | 4.16 | **4.15** | 3.41 |
 | `(u32,u32)` | 0.61 | **0.60** | **0.60** | 0.67 | | 4.13 | 4.18 | **4.12** | 5.05 |
 | `(u64,u64)` | **0.73** | 0.76 | 0.76 | 0.67 | | 4.80 | 4.81 | **4.80** | 5.01 |
+| struct, 3 fields | **0.98** | **0.98** | **0.98** | 0.72 | | **6.30** | 6.36 | 6.41 | 6.25 |
+| struct, 12 mixed fields | 13.53 | **12.75** | 12.82 | 4.12 | | 17.60 | 17.87 | **17.33** | 15.85 |
+| struct, 12 fields + `[u32; 4]` | 17.52 | **16.53** | 16.95 | 3.95 | | **20.63** | 20.84 | 21.01 | 15.69 |
 | str, 3 bytes | 1.75 | **1.72** | 1.73 | 1.52 | | 9.91 | 10.01 | **9.84** | 9.37 |
 | str, 8 bytes | 1.34 | 1.32 | **1.30** | 1.16 | | 9.03 | **8.86** | 8.91 | 8.38 |
 | str, 16 bytes | 1.32 | 1.33 | **1.30** | 1.16 | | 9.09 | 9.00 | **8.96** | 8.43 |
@@ -77,12 +80,14 @@ Throughput first, then latency:
 | str, 65–128 bytes mixed | **5.49** | 7.16 | 11.15 | 9.88 | | **13.87** | 15.36 | 18.01 | 16.47 |
 | str, 100–200 bytes mixed | 11.77 | **10.24** | 13.44 | 12.08 | | **17.71** | 18.93 | 19.91 | 18.92 |
 
-In short: integers and strings up to 16 bytes match foldhash and rapidhash. From 17 bytes on, hihash has the lowest latency everywhere measured. Throughput is ahead at 32, 64 and mixed 65–128 bytes, and behind foldhash at exactly 65 bytes (hihash hashes 65–128 bytes with all eight lanes, which costs two multiplies at the low end but avoids a branch that mispredicts on mixed lengths) and at 129–256 bytes. Run `cargo bench -p hihash-bench --bench compare` for map workloads (lookups, inserts) with criterion.
+The struct rows are `#[derive(Hash)]` keys: `(u32, u16, u8)`; twelve fields from `u8` to `u64` (43 bytes); and the same with an array field, which `Hash` writes as a length and one byte string.
+
+In short: integers and strings up to 16 bytes match foldhash and rapidhash. From 17 bytes on, hihash has the lowest latency everywhere measured. Throughput is ahead at 32, 64 and mixed 65–128 bytes, and behind foldhash at exactly 65 bytes (hihash hashes 65–128 bytes with all eight lanes, which costs two multiplies at the low end but avoids a branch that mispredicts on mixed lengths) and at 129–256 bytes. On structs of many small fields hihash is level on latency and about 5% behind on throughput, which is what keeping integer widths apart costs: each buffer flush looks up its secret by how many bytes it holds. FxHash, which multiplies once per field and keeps no buffer, is far ahead there. Run `cargo bench -p hihash-bench --bench compare` for map workloads (lookups, inserts) with criterion.
 
 ## Design
 
 - **Folded multiply.** Every mixing step is `fold(x, y)`: the full 64×64→128-bit product, halves XOR-ed, the construction foldhash and rapidhash also use. Data enters as `fold(lo ^ key, hi + secret)`: XOR on one side and addition on the other, so complementing the input (or any fixed XOR difference) does not cancel out, as it can with a plain `fold(lo ^ a, hi ^ b)`.
-- **Integers** collect in a 16-byte buffer and are multiplied in only when it fills, so a key of up to 16 bytes of integers (`u64`, `(u32, u32)`, `(u64, u64)`, `u128`) costs one multiply.
+- **Integers** collect in a 16-byte buffer that is multiplied in only when the next write does not fit, so a key of up to 16 bytes of integers (`u64`, `(u32, u32)`, `(u64, u64)`, `u128`) costs one multiply. A full buffer waits for the next write rather than being absorbed at once, which spares each small write a branch where a large `Hash` impl is not inlined.
 - **Byte strings** of 0 to 16 bytes take two overlapping reads and one multiply; 17 to 128 bytes take independent 16-byte lanes from both ends (one multiply of latency, however many lanes); longer strings run eight chained lanes per 128 bytes, with the tail hashed in parallel. Lanes that can read the same block (a forward and a backward lane, or a round and the tail) are keyed apart, so a shared block never enters two multiplies with the same multiplicand. The short path is inlined and everything longer is out of line, so `Hash` impls stay small.
 - **Widths and order are part of the input.** Every operation takes its secret from a table indexed by how many integer bytes are pending, so `1u8` and `1u16`, a string written before an integer and after it, or a flushed buffer and an unflushed one hash differently, at no cost once inlined (the index is a constant).
 - **No weak seeds.** A per-hasher seed you pass is mixed first, so `0`, `u64::MAX` and other patterned seeds are as good as any, and distinct seeds give unrelated hashers. Every accumulator start then has its top bit set (so zero-valued input never multiplies to zero) and differs from all of its own rotations (so strings of different lengths, whose reads are keyed by the accumulator rotated by the length, never share a key).

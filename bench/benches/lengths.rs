@@ -11,6 +11,7 @@
 //! cargo bench -p hihash-bench --bench lengths              # everything
 //! cargo bench -p hihash-bench --bench lengths -- str       # string keys only
 //! cargo bench -p hihash-bench --bench lengths -- int       # integer keys only
+//! cargo bench -p hihash-bench --bench lengths -- struct    # derived struct keys only
 //! ```
 
 use std::hash::{BuildHasher, Hash};
@@ -88,6 +89,65 @@ fn header(hashers: &Hashers) {
     println!();
 }
 
+/// A small derived key: an id, a size and a style, as caches are often keyed.
+#[derive(Hash)]
+struct Small {
+    id: u32,
+    size: u16,
+    style: u8,
+}
+
+/// A derived key of a dozen mixed-width fields, as many `#[derive(Hash)]` map
+/// keys are: 43 integer bytes, written as twelve separate integers.
+#[derive(Hash)]
+struct Mixed {
+    id: u64,
+    kind: u8,
+    flags: u16,
+    x: i32,
+    y: i32,
+    z: i32,
+    version: u32,
+    owner: u64,
+    active: bool,
+    tag: char,
+    scale: u16,
+    slot: u8,
+}
+
+/// [`Mixed`] with an array field, which `Hash` writes as a length prefix and
+/// then one byte-string write.
+#[derive(Hash)]
+struct MixedArray {
+    fields: Mixed,
+    coords: [u32; 4],
+}
+
+fn small(rng: &mut StdRng) -> Small {
+    Small {
+        id: rng.random(),
+        size: rng.random(),
+        style: rng.random(),
+    }
+}
+
+fn mixed(rng: &mut StdRng) -> Mixed {
+    Mixed {
+        id: rng.random(),
+        kind: rng.random(),
+        flags: rng.random(),
+        x: rng.random(),
+        y: rng.random(),
+        z: rng.random(),
+        version: rng.random(),
+        owner: rng.random(),
+        active: rng.random(),
+        tag: rng.random(),
+        scale: rng.random(),
+        slot: rng.random(),
+    }
+}
+
 fn random_string(rng: &mut StdRng, len: usize) -> String {
     (0..len)
         .map(|_| rng.random_range(b'a'..=b'z') as char)
@@ -131,6 +191,22 @@ fn main() {
         row("(u64,u64)", &wide);
         row("(u64,u64,u64)", &triples);
         row("u128", &u128s);
+        println!();
+    }
+
+    if wants("struct") {
+        header(&hashers);
+        let smalls: Vec<Small> = (0..KEYS).map(|_| small(&mut rng)).collect();
+        let mixeds: Vec<Mixed> = (0..KEYS).map(|_| mixed(&mut rng)).collect();
+        let arrays: Vec<MixedArray> = (0..KEYS)
+            .map(|_| MixedArray {
+                fields: mixed(&mut rng),
+                coords: rng.random(),
+            })
+            .collect();
+        row("struct 3", &smalls);
+        row("struct 12", &mixeds);
+        row("struct 12+[]", &arrays);
         println!();
     }
 

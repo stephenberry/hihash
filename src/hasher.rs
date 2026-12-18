@@ -15,9 +15,12 @@ use crate::seed::{SharedSeed, condition_seed, prepare_seed};
 /// # How it works
 ///
 /// An accumulator starts at the per-hasher seed. Integer writes collect in a
-/// 16-byte buffer, which is multiplied into the accumulator only when it
-/// fills, so a key of up to 16 integer bytes costs one multiply in `finish`.
-/// Byte-string writes are hashed straight into the accumulator.
+/// 16-byte buffer, which is multiplied into the accumulator only when the next
+/// write does not fit, so a key of up to 16 integer bytes costs one multiply,
+/// in `finish`. A full buffer waits for the next write rather than being
+/// absorbed at once: on a run of small writes, that keeps one branch per write
+/// where it is not inlined away. Byte-string writes are hashed straight into
+/// the accumulator.
 ///
 /// The order and widths of writes stay distinguishable: every operation draws
 /// its secret from a table indexed by how many integer bytes are pending, so
@@ -29,8 +32,8 @@ pub struct HiHasher<'a> {
     acc: u64,
     /// Pending integer bytes, least significant first.
     pending: u128,
-    /// How many bytes of `pending` are filled: always less than 16 between
-    /// calls, since a full buffer is absorbed at once.
+    /// How many bytes of `pending` are filled, 0 to 16. A full buffer is
+    /// absorbed by the next write, or by `finish`.
     pending_len: u8,
     seeds: &'a SharedSeed,
 }
@@ -70,7 +73,7 @@ impl<'a> HiHasher<'a> {
     }
 
     /// Appends an integer of `BYTES` bytes to the pending buffer, absorbing the
-    /// buffer first if the integer does not fit, and after if it fills it.
+    /// buffer first if the integer does not fit.
     ///
     /// Inlined with a fresh hasher, `pending_len` is a constant at every call,
     /// so all of the branching here folds away.
@@ -84,11 +87,6 @@ impl<'a> HiHasher<'a> {
         } else {
             self.pending |= value << (8 * len);
             self.pending_len = (len + BYTES) as u8;
-        }
-        if self.pending_len == 16 {
-            self.absorb_pending(16);
-            self.pending = 0;
-            self.pending_len = 0;
         }
     }
 
@@ -105,6 +103,14 @@ impl<'a> HiHasher<'a> {
 impl Hasher for HiHasher<'_> {
     #[inline(always)]
     fn write(&mut self, bytes: &[u8]) {
+        // A full buffer is absorbed first, so the pending count below is 0 to
+        // 15 and an integer write ahead of the string still differs from one
+        // after it.
+        if self.pending_len == 16 {
+            self.absorb_pending(16);
+            self.pending = 0;
+            self.pending_len = 0;
+        }
         // Rotating the key by the length keeps strings that share a prefix or
         // suffix under overlapping reads apart; the pending count picks the
         // secret, which places the write among the integer writes around it.

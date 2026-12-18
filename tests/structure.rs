@@ -113,6 +113,9 @@ fn byte_and_integer_order_is_distinct() {
             &[Bytes(b), U64(7)],
             &[U32(7), Bytes(b), U32(0)],
         ]);
+        // A full integer buffer is still pending when the string arrives.
+        assert_distinct(&[&[U128(7), Bytes(b)], &[Bytes(b), U128(7)]]);
+        assert_distinct(&[&[U64(7), U64(9), Bytes(b)], &[Bytes(b), U64(7), U64(9)]]);
     }
 }
 
